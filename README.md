@@ -2,7 +2,7 @@
 
 Stremio stream-only addon: nhận ID phim/tập từ Stremio, ánh xạ metadata qua TMDB
 (và TVMaze làm fallback cho IMDb series ID), tìm video công khai trên Dailymotion,
-xếp hạng kết quả và thử trích xuất HLS.
+xếp hạng kết quả và trích xuất progressive MP4 qua HTTP/HTTPS khi có, đồng thời giữ HLS làm phương án dự phòng.
 
 ## Cài đặt
 
@@ -42,7 +42,7 @@ Ví dụ Japanology Plus – Shogi:
 
 Nếu debug trả `stage=metadata_lookup`, ID chưa map được qua TMDB/TVMaze.
 Nếu `matches=[]`, Dailymotion search chưa tìm thấy kết quả đủ điểm.
-Nếu có matches nhưng `streams=[]`, lỗi nằm ở bước lấy HLS/player metadata
+Nếu có matches nhưng `streams=[]`, lỗi nằm ở bước lấy MP4/HLS/player metadata
 hoặc video không cho phép phát từ máy chủ Render.
 
 ## Deploy trên Render
