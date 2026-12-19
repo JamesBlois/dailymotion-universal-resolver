@@ -17,7 +17,7 @@ app.add_middleware(
 
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "name": "Dailymotion Universal Resolver",
     "description": "Finds public Dailymotion streams for movies and episodes in Stremio.",
     "resources": ["stream"],
@@ -124,7 +124,19 @@ async def stream(media_type: str, media_id: str, request: Request):
                     "name": f"Dailymotion {label}",
                     "title": f"{video.get('title', 'Dailymotion video')[:85]} · {quality}",
                     "url": resolved["url"],
-                    "behaviorHints": {"notWebReady": False}
+                    # Dailymotion CDN may reject or throttle requests that do
+                    # not carry the same browser identity/referrer as its player.
+                    # Stremio forwards these headers when opening the media URL.
+                    "behaviorHints": {
+                        "notWebReady": False,
+                        "proxyHeaders": {
+                            "request": {
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                                "Referer": "https://www.dailymotion.com/",
+                                "Origin": "https://www.dailymotion.com"
+                            }
+                        }
+                    }
                 })
         # Do not cache empty results: temporary upstream failures must be retried.
         if streams:
