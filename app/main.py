@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse
 from .config import APP_NAME, MAX_STREAMS, TMDB_API_KEY
 from .metadata import resolve_external_id, get_series_episode, get_movie
-from .dailymotion import find_matches, extract_streams
+from .dailymotion import find_matches, extract_streams, probe_stream
 from .cache import get, set_
 
 app = FastAPI(title=APP_NAME)
@@ -22,7 +22,7 @@ STREAM_URL_CACHE_TTL = 300
 
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
-    "version": "0.3.4",
+    "version": "0.3.5",
     "name": "Dailymotion Universal Resolver",
     "description": "Finds public Dailymotion streams for movies and episodes in Stremio.",
     "resources": ["stream"],
@@ -75,6 +75,28 @@ async def debug_series(external_id: str, season: int = 1, episode: int = 1):
         }
     except Exception as exc:
         return {"ok": False, "stage": "exception", "error": f"{type(exc).__name__}: {exc}"}
+
+
+
+
+@app.get("/debug/playback/{video_id}")
+async def debug_playback(video_id: str):
+    """Probe the actual Dailymotion CDN response without exposing signed URLs."""
+    try:
+        resolved = await extract_streams(video_id)
+        checks = []
+        for item in resolved:
+            check = await probe_stream(item)
+            checks.append(check)
+        return {
+            "ok": bool(checks),
+            "video_id": video_id,
+            "stream_count": len(checks),
+            "checks": checks,
+            "hint": "A 403/404 or failed segment probe points to a CDN/token/access issue; a successful probe with Stremio still spinning points to client headers or HLS compatibility."
+        }
+    except Exception as exc:
+        return {"ok": False, "video_id": video_id, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
 
 
 def parse_stream_id(media_type, raw_id):
