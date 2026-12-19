@@ -1,8 +1,19 @@
+import re
 import httpx
 from .config import TMDB_API_KEY
 
 TMDB = "https://api.themoviedb.org/3"
+TVMAZE = "https://api.tvmaze.com"
 TIMEOUT = httpx.Timeout(15.0, connect=8.0)
+
+
+async def _get_json(url, params=None):
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        response = await client.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
 
 
 async def tmdb_get(path, params=None):
@@ -10,12 +21,7 @@ async def tmdb_get(path, params=None):
         return None
     query = dict(params or {})
     query["api_key"] = TMDB_API_KEY
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-        response = await client.get(f"{TMDB}{path}", params=query)
-        if response.status_code == 404:
-            return None
-        response.raise_for_status()
-        return response.json()
+    return await _get_json(f"{TMDB}{path}", query)
 
 
 def _normalise_tmdb_id(value):
@@ -23,6 +29,36 @@ def _normalise_tmdb_id(value):
     if value.startswith("tmdb:"):
         value = value.split(":", 1)[1]
     return value if value.isdigit() else None
+
+
+def _plain(value):
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+
+async def _tvmaze_show_from_imdb(imdb_id):
+    try:
+        return await _get_json(f"{TVMAZE}/lookup/shows", {"imdb": imdb_id})
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+async def _tmdb_search_show(name, year=None):
+    if not TMDB_API_KEY or not name:
+        return None
+    params = {"query": name, "include_adult": "false"}
+    if year and str(year).isdigit():
+        params["first_air_date_year"] = str(year)[:4]
+    data = await tmdb_get("/search/tv", params)
+    results = (data or {}).get("results") or []
+    if not results:
+        return None
+    wanted = _plain(name)
+    # Prefer exact/original title matches, then the most popular result.
+    results.sort(key=lambda item: (
+        0 if _plain(item.get("name")) == wanted or _plain(item.get("original_name")) == wanted else 1,
+        -float(item.get("popularity") or 0)
+    ))
+    return results[0]
 
 
 async def resolve_external_id(external_id, media_type=None):
@@ -33,7 +69,6 @@ async def resolve_external_id(external_id, media_type=None):
         raw = raw.split(":", 1)[1]
     direct = None if is_tvdb else _normalise_tmdb_id(raw)
     if direct:
-        # The caller's Stremio type disambiguates numeric TMDB IDs.
         kind = "movie" if media_type == "movie" else "series"
         data = await tmdb_get(f"/{kind}/{direct}")
         if data:
@@ -48,62 +83,84 @@ async def resolve_external_id(external_id, media_type=None):
 
     if not TMDB_API_KEY or not raw:
         return None
-    if raw.startswith("tt"):
-        source = "imdb_id"
-    else:
-        source = "tvdb_id"
+    source = "imdb_id" if raw.startswith("tt") else "tvdb_id"
     data = await tmdb_get(f"/find/{raw}", {"external_source": source})
-    if not data:
-        return None
+    if data:
+        if media_type == "movie":
+            choices = [("movie", data.get("movie_results") or [])]
+        else:
+            choices = [("series", data.get("tv_results") or [])]
+            episodes = data.get("tv_episode_results") or []
+            if episodes:
+                show_id = episodes[0].get("show_id")
+                if show_id:
+                    show = await tmdb_get(f"/tv/{show_id}")
+                    if show:
+                        return {
+                            "kind": "series", "tmdb_id": show_id,
+                            "title": show.get("name", ""),
+                            "original_title": show.get("original_name", ""),
+                            "year": (show.get("first_air_date") or "")[:4],
+                            "overview": show.get("overview", "")
+                        }
+        for kind, results in choices:
+            if results:
+                obj = results[0]
+                return {
+                    "kind": kind, "tmdb_id": obj.get("id"),
+                    "title": obj.get("title") or obj.get("name", ""),
+                    "original_title": obj.get("original_title") or obj.get("original_name", ""),
+                    "year": (obj.get("release_date") or obj.get("first_air_date") or "")[:4],
+                    "overview": obj.get("overview", "")
+                }
 
-    if media_type == "movie":
-        choices = [("movie", data.get("movie_results") or [])]
-    else:
-        choices = [("series", data.get("tv_results") or [])]
-        # An IMDb/TVDB episode ID may map to an episode rather than a show.
-        episodes = data.get("tv_episode_results") or []
-        if episodes:
-            episode = episodes[0]
-            show_id = episode.get("show_id")
-            if show_id:
-                show = await tmdb_get(f"/tv/{show_id}")
-                if show:
-                    return {
-                        "kind": "series", "tmdb_id": show_id,
-                        "title": show.get("name", ""),
-                        "original_title": show.get("original_name", ""),
-                        "year": (show.get("first_air_date") or "")[:4],
-                        "overview": show.get("overview", "")
-                    }
-
-    for kind, results in choices:
-        if results:
-            obj = results[0]
-            return {
-                "kind": kind, "tmdb_id": obj.get("id"),
-                "title": obj.get("title") or obj.get("name", ""),
-                "original_title": obj.get("original_title") or obj.get("original_name", ""),
-                "year": (obj.get("release_date") or obj.get("first_air_date") or "")[:4],
-                "overview": obj.get("overview", "")
-            }
+    # Fallback: TMDB's /find index is incomplete for some older/documentary
+    # series. TVMaze can resolve an IMDb show ID, then TMDB search supplies
+    # the canonical ID used for episode metadata.
+    if media_type != "movie" and raw.startswith("tt"):
+        show = await _tvmaze_show_from_imdb(raw)
+        if show:
+            tmdb_show = await _tmdb_search_show(show.get("name"), (show.get("premiered") or "")[:4])
+            if tmdb_show:
+                return {
+                    "kind": "series", "tmdb_id": tmdb_show.get("id"),
+                    "title": tmdb_show.get("name") or show.get("name", ""),
+                    "original_title": tmdb_show.get("original_name") or show.get("name", ""),
+                    "year": (tmdb_show.get("first_air_date") or show.get("premiered") or "")[:4],
+                    "overview": tmdb_show.get("overview") or show.get("summary") or "",
+                    "tvmaze_id": show.get("id")
+                }
     return None
 
 
-async def get_series_episode(tmdb_id, season, episode):
+async def _tvmaze_episode(show_id, season, episode):
+    try:
+        episodes = await _get_json(f"{TVMAZE}/shows/{show_id}/episodes")
+        for item in episodes or []:
+            if item.get("season") == int(season) and item.get("number") == int(episode):
+                return item
+    except (httpx.HTTPError, ValueError, TypeError):
+        pass
+    return None
+
+
+async def get_series_episode(tmdb_id, season, episode, tvmaze_id=None):
     data = await tmdb_get(f"/tv/{tmdb_id}/season/{season}/episode/{episode}")
-    if not data:
-        return None
     show = await tmdb_get(f"/tv/{tmdb_id}") or {}
+    tvmaze_ep = await _tvmaze_episode(tvmaze_id, season, episode) if tvmaze_id else None
+    if not data and not tvmaze_ep:
+        return None
     runtimes = show.get("episode_run_time") or []
+    tvmaze_title = (tvmaze_ep or {}).get("name", "")
     return {
         "kind": "series", "tmdb_id": tmdb_id,
         "title": show.get("name", ""),
-        "original_title": show.get("original_name", ""),
-        "episode_title": data.get("name", ""),
+        "original_title": show.get("original_name") or show.get("name", ""),
+        "episode_title": (data or {}).get("name") or tvmaze_title,
         "season": int(season), "episode": int(episode),
-        "overview": data.get("overview", ""),
-        "year": (data.get("air_date") or "")[:4],
-        "duration": data.get("runtime") or (runtimes[0] if runtimes else None)
+        "overview": (data or {}).get("overview") or (tvmaze_ep or {}).get("summary") or "",
+        "year": ((data or {}).get("air_date") or (tvmaze_ep or {}).get("airdate") or "")[:4],
+        "duration": (data or {}).get("runtime") or (tvmaze_ep or {}).get("runtime") or (runtimes[0] if runtimes else None)
     }
 
 
@@ -122,5 +179,4 @@ async def get_movie(tmdb_id):
 
 
 async def resolve_tvdb_with_api(tvdb_id):
-    # TVDB IDs are mapped through TMDB's external-ID index.
-    return await resolve_external_id(str(tvdb_id), "series")
+    return await resolve_external_id(f"tvdb:{tvdb_id}", "series")
