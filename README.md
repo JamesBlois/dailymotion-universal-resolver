@@ -1,67 +1,65 @@
-# Dailymotion Universal Resolver (MVP)
+# Dailymotion Universal Resolver
 
-A Stremio stream-only addon. It has no catalogs and no metadata resource.
-It receives a Stremio movie/series stream request, resolves IMDb/TVDB IDs
-through TMDB, searches public Dailymotion video metadata, ranks candidates,
-and attempts to resolve a public HLS URL.
+Stremio stream-only addon: nhận ID phim/tập từ Stremio, ánh xạ metadata qua TMDB
+(và TVMaze làm fallback cho IMDb series ID), tìm video công khai trên Dailymotion,
+xếp hạng kết quả và thử trích xuất HLS.
 
-## Important MVP limitations
+## Cài đặt
 
-- This is an initial scaffold, not a verified production extractor.
-- Dailymotion search endpoint access, fields, quotas and availability can vary.
-- The player metadata endpoint is not a stable public playback API. It can change,
-  reject hosting IPs, apply geo/age/embed restrictions, or require updated headers.
-- Search matching is heuristic. Never assume every returned match is the correct
-  full movie/episode; review results and tune scoring before production use.
-- The `TVDB_API_KEY` variable is reserved. TVDB v4 authentication is not yet
-  implemented; TVDB IDs are resolved through TMDB's `/find` mapping.
-- IMDb itself is not queried for full metadata; TMDB maps IMDb IDs and supplies
-  titles, years and episode metadata.
-- This addon does not implement P2P. Dailymotion streams are HTTP/HLS.
-- Only resolve and play content you are authorized to access. Respect Dailymotion
-  terms, copyright, geo restrictions and content availability.
+- Manifest: https://dailymotion-universal-resolver.onrender.com/manifest.json
+- Trang addon: https://dailymotion-universal-resolver.onrender.com/
+- Health: https://dailymotion-universal-resolver.onrender.com/health
 
-## Local run
+Trong Stremio: Addons → biểu tượng tìm kiếm / Add addon → dán URL manifest.
+Có thể cài trực tiếp bằng:
+`stremio://dailymotion-universal-resolver.onrender.com/manifest.json`
 
-1. Create a TMDB API key.
-2. Copy `.env.example` to `.env` and set `TMDB_API_KEY`.
-3. Install and run:
+Đây là addon chỉ cung cấp stream, không có catalog riêng nên không tạo một danh mục
+phim trong Discover. Khi mở trang chi tiết phim/tập phù hợp, Stremio mới gọi addon
+để tìm stream.
 
-   ```bash
-   python -m venv .venv
-   # Windows: .venv\\Scripts\\activate
-   # macOS/Linux: source .venv/bin/activate
-   pip install -r requirements.txt
-   uvicorn app.main:app --host 0.0.0.0 --port 5000
-   ```
+## Cấu hình Render
 
-4. Open `http://127.0.0.1:5000/manifest.json`.
+Service dùng Docker. Environment variables:
+- `TMDB_API_KEY` — bắt buộc, lấy API key từ tài khoản TMDB.
+- `SEARCH_LIMIT` — số kết quả Dailymotion lấy cho mỗi truy vấn (mặc định 20).
+- `MAX_STREAMS` — số stream tối đa trả về (mặc định 5).
 
-## Deploy on Render
+Sau khi thêm/sửa biến môi trường, redeploy service. Endpoint `/health` phải trả
+`{"ok":true,"tmdb_configured":true}`.
 
-1. Push this folder to a GitHub repository.
-2. In Render choose **New > Web Service**, connect the repository,
-   select Docker runtime.
-3. Add environment variable `TMDB_API_KEY`.
-4. Deploy.
-5. Install `https://YOUR-SERVICE.onrender.com/manifest.json` in Stremio.
+## Endpoint kiểm tra
 
-## Stremio request examples
+- `/manifest.json`: manifest Stremio.
+- `/health`: trạng thái service và xác nhận TMDB key đã được cấu hình.
+- `/debug/series/{imdb_id}?season=1&episode=4`: xem từng bước resolve metadata
+  và danh sách video Dailymotion đã xếp hạng; endpoint này không phát video.
+- `/stream/series/{imdb_id}:1:4.json`: stream response thực tế cho Stremio.
+- `/stream/movie/{imdb_id}.json`: stream response phim.
 
-Movie:
-`/stream/movie/tt0903747.json`
+Ví dụ Japanology Plus – Shogi:
+`/debug/series/tt3814338?season=1&episode=4`
 
-Series:
-`/stream/series/tt0903747:1:3.json`
+Nếu debug trả `stage=metadata_lookup`, ID chưa map được qua TMDB/TVMaze.
+Nếu `matches=[]`, Dailymotion search chưa tìm thấy kết quả đủ điểm.
+Nếu có matches nhưng `streams=[]`, lỗi nằm ở bước lấy HLS/player metadata
+hoặc video không cho phép phát từ máy chủ Render.
 
-The series route expects the base series ID plus `:season:episode`.
-The addon advertises `tt`, `tmdb:` and `tvdb:` prefixes, but ID mapping depends
-on TMDB having the corresponding external-ID relationship.
+## Deploy trên Render
 
-## Debugging
+1. Kết nối repository GitHub này với Render dưới dạng Web Service.
+2. Runtime: Docker; health check path: `/health`.
+3. Thêm `TMDB_API_KEY` trong Environment.
+4. Deploy và đợi service chuyển sang Live.
+5. Kiểm tra `/health`, `/manifest.json`, rồi endpoint debug trước khi cài.
 
-- `/health` confirms the process is alive.
-- `/manifest.json` confirms the addon manifest.
-- Render logs print resolver exception class and message.
-- An empty `streams` array can mean missing TMDB key, unsupported ID mapping,
-  no sufficiently-scored Dailymotion result, or extraction restrictions.
+## Lưu ý
+
+- Ghép kết quả theo tên/tập/thời lượng là heuristic, không đảm bảo mọi video là
+  bản đầy đủ hoặc đúng tập.
+- Dailymotion player metadata không phải API playback ổn định; giới hạn IP, vùng,
+  tuổi, embed hoặc thay đổi nền tảng có thể làm HLS extraction thất bại.
+- TVMaze chỉ là fallback cho mapping IMDb series; dữ liệu số tập có thể khác
+  giữa các nguồn metadata.
+- Chỉ sử dụng nội dung bạn có quyền truy cập; tuân thủ điều khoản Dailymotion
+  và luật bản quyền tại nơi bạn sinh sống.
