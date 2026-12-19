@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
 from .config import APP_NAME, MAX_STREAMS, TMDB_API_KEY
 from .metadata import resolve_external_id, get_series_episode, get_movie
 from .dailymotion import find_matches, extract_hls
@@ -27,9 +27,15 @@ MANIFEST = {
 }
 
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 async def root():
-    return {"name": APP_NAME, "status": "ok", "manifest": "/manifest.json"}
+    return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>Dailymotion Universal Resolver</title></head><body style="font:16px system-ui;max-width:760px;margin:48px auto;padding:0 20px">
+    <h1>Dailymotion Universal Resolver</h1><p>Stremio stream-only addon: tìm nguồn video Dailymotion theo phim/tập đang mở.</p>
+    <p><a href="/manifest.json">Manifest JSON</a> · <a href="/health">Health check</a></p>
+    <p><a href="stremio://dailymotion-universal-resolver.onrender.com/manifest.json">Cài vào Stremio</a></p>
+    <p>Addon cung cấp nguồn ở trang phim/tập; không tạo mục phim riêng trong Discover.</p>
+    </body></html>"""
 
 
 @app.get("/health")
@@ -40,6 +46,30 @@ async def health():
 @app.get("/manifest.json")
 async def manifest():
     return MANIFEST
+
+
+@app.get("/debug/series/{external_id:path}")
+async def debug_series(external_id: str, season: int = 1, episode: int = 1):
+    """Safe diagnostic: metadata resolution and ranked Dailymotion candidates."""
+    try:
+        meta_ref = await resolve_external_id(external_id, "series")
+        if not meta_ref:
+            return {"ok": False, "stage": "metadata_lookup", "message": "ID chưa ánh xạ được qua TMDB/TVMaze"}
+        meta = await get_series_episode(
+            meta_ref["tmdb_id"], season, episode, meta_ref.get("tvmaze_id")
+        )
+        if not meta:
+            return {"ok": False, "stage": "episode_metadata", "resolved": meta_ref}
+        matches = await find_matches(meta, MAX_STREAMS)
+        return {
+            "ok": True, "stage": "dailymotion_search",
+            "resolved": meta_ref, "episode": meta,
+            "matches": [{"id": v.get("id"), "title": v.get("title"),
+                         "duration": v.get("duration"), "score": v.get("_score")}
+                        for v in matches]
+        }
+    except Exception as exc:
+        return {"ok": False, "stage": "exception", "error": f"{type(exc).__name__}: {exc}"}
 
 
 def parse_stream_id(media_type, raw_id):
@@ -71,7 +101,9 @@ async def stream(media_type: str, media_id: str, request: Request):
         if media_type == "series":
             if season is None or episode is None:
                 return {"streams": []}
-            meta = await get_series_episode(meta_ref["tmdb_id"], season, episode)
+            meta = await get_series_episode(
+                meta_ref["tmdb_id"], season, episode, meta_ref.get("tvmaze_id")
+            )
         else:
             meta = await get_movie(meta_ref["tmdb_id"])
         if not meta:
@@ -93,7 +125,9 @@ async def stream(media_type: str, media_id: str, request: Request):
                 "url": hls,
                 "behaviorHints": {"notWebReady": False}
             })
-        set_(cache_key, streams)
+        # Do not cache empty results: temporary upstream failures must be retried.
+        if streams:
+            set_(cache_key, streams)
         return {"streams": streams}
     except Exception as exc:
         print(f"Stream resolver error: {type(exc).__name__}: {exc}")
