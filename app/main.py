@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse
 from .config import APP_NAME, MAX_STREAMS, TMDB_API_KEY
 from .metadata import resolve_external_id, get_series_episode, get_movie
-from .dailymotion import find_matches, extract_hls
+from .dailymotion import find_matches, extract_streams
 from .cache import get, set_
 
 app = FastAPI(title=APP_NAME)
@@ -113,18 +113,19 @@ async def stream(media_type: str, media_id: str, request: Request):
         streams = []
         for video in matches:
             try:
-                hls = await extract_hls(video["id"])
+                resolved_streams = await extract_streams(video["id"])
             except Exception as exc:
                 print(f"Dailymotion extraction failed for {video.get('id')}: {type(exc).__name__}")
                 continue
-            if not hls:
-                continue
-            streams.append({
-                "name": "Dailymotion",
-                "title": f"{video.get('title', 'Dailymotion video')[:100]}",
-                "url": hls,
-                "behaviorHints": {"notWebReady": False}
-            })
+            for resolved in resolved_streams:
+                label = "MP4" if resolved["format"] == "mp4" else "HLS"
+                quality = resolved.get("quality") or "Auto"
+                streams.append({
+                    "name": f"Dailymotion {label}",
+                    "title": f"{video.get('title', 'Dailymotion video')[:85]} · {quality}",
+                    "url": resolved["url"],
+                    "behaviorHints": {"notWebReady": False}
+                })
         # Do not cache empty results: temporary upstream failures must be retried.
         if streams:
             set_(cache_key, streams)
