@@ -17,9 +17,9 @@ app.add_middleware(
 
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "name": "Dailymotion Universal Resolver",
-    "description": "Searches public Dailymotion videos for movie and episode streams.",
+    "description": "Finds public Dailymotion streams for movies and episodes in Stremio.",
     "resources": ["stream"],
     "types": ["movie", "series"],
     "idPrefixes": ["tt", "tvdb:", "tmdb:"],
