@@ -15,9 +15,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Resolved Dailymotion CDN URLs may be signed and expire independently of
+# the source video. Keep them briefly so Stremio is less likely to reuse a
+# stale playback URL; metadata/search can be resolved again on the next call.
+STREAM_URL_CACHE_TTL = 300
+
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
-    "version": "0.3.2",
+    "version": "0.3.3",
     "name": "Dailymotion Universal Resolver",
     "description": "Finds public Dailymotion streams for movies and episodes in Stremio.",
     "resources": ["stream"],
@@ -139,8 +144,9 @@ async def stream(media_type: str, media_id: str, request: Request):
                     }
                 })
         # Do not cache empty results: temporary upstream failures must be retried.
+        # A short TTL avoids returning stale/signed CDN URLs after they expire.
         if streams:
-            set_(cache_key, streams)
+            set_(cache_key, streams, ttl=STREAM_URL_CACHE_TTL)
         return {"streams": streams}
     except Exception as exc:
         print(f"Stream resolver error: {type(exc).__name__}: {exc}")
