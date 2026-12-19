@@ -83,6 +83,12 @@ async def resolve_external_id(external_id, media_type=None):
 
     if not TMDB_API_KEY or not raw:
         return None
+    # IMDb is the canonical incoming identity. Resolve the same IMDb ID via
+    # TVMaze as an episode-order/name cross-check, even when TMDB also matches.
+    imdb_show = None
+    if media_type != "movie" and raw.startswith("tt"):
+        imdb_show = await _tvmaze_show_from_imdb(raw)
+
     source = "imdb_id" if raw.startswith("tt") else "tvdb_id"
     data = await tmdb_get(f"/find/{raw}", {"external_source": source})
     if data:
@@ -111,14 +117,15 @@ async def resolve_external_id(external_id, media_type=None):
                     "title": obj.get("title") or obj.get("name", ""),
                     "original_title": obj.get("original_title") or obj.get("original_name", ""),
                     "year": (obj.get("release_date") or obj.get("first_air_date") or "")[:4],
-                    "overview": obj.get("overview", "")
+                    "overview": obj.get("overview", ""),
+                    **({"tvmaze_id": imdb_show.get("id")} if kind == "series" and imdb_show else {})
                 }
 
     # Fallback: TMDB's /find index is incomplete for some older/documentary
     # series. TVMaze can resolve an IMDb show ID, then TMDB search supplies
     # the canonical ID used for episode metadata.
     if media_type != "movie" and raw.startswith("tt"):
-        show = await _tvmaze_show_from_imdb(raw)
+        show = imdb_show
         if show:
             tmdb_show = await _tmdb_search_show(show.get("name"), (show.get("premiered") or "")[:4])
             if tmdb_show:
