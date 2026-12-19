@@ -1,5 +1,6 @@
 import re
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from .config import APP_NAME, MAX_STREAMS
 from .metadata import resolve_external_id, get_series_episode, get_movie
@@ -7,6 +8,15 @@ from .dailymotion import find_matches, extract_hls
 from .cache import get, set_
 
 app = FastAPI(title=APP_NAME)
+
+# Allow Stremio Web and other Stremio clients to fetch the addon manifest/streams.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
