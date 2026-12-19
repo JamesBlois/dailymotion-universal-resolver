@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: dailymotion-universal-resolver
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TMDB_API_KEY
+        sync: false
+      - key: SEARCH_LIMIT
+        value: "20"
+      - key: MAX_STREAMS
+        value: "5"
