@@ -197,8 +197,13 @@ async def extract_streams(video_id):
                 try:
                     playlist = await client.get(url)
                     playlist.raise_for_status()
+                    # Keep the master playlist intact. It lets Stremio's HLS
+                    # player select a rendition adaptively instead of forcing
+                    # one child playlist that may be too large or incompatible.
+                    # Relative variant/segment URLs are resolved by the player
+                    # against this master URL.
                     if "#EXT-X-STREAM-INF" in playlist.text:
-                        url = _choose_variant(playlist.text, str(playlist.url))
+                        item["quality"] = "Adaptive HLS"
                 except httpx.HTTPError:
                     continue
             results.append({
