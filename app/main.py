@@ -22,7 +22,7 @@ STREAM_URL_CACHE_TTL = 300
 
 MANIFEST = {
     "id": "com.dailymotion.universal.resolver",
-    "version": "0.3.3",
+    "version": "0.3.4",
     "name": "Dailymotion Universal Resolver",
     "description": "Finds public Dailymotion streams for movies and episodes in Stremio.",
     "resources": ["stream"],
@@ -124,7 +124,7 @@ async def stream(media_type: str, media_id: str, request: Request):
                 continue
             for resolved in resolved_streams:
                 label = "MP4" if resolved["format"] == "mp4" else "HLS"
-                quality = resolved.get("quality") or "Auto"
+                quality = resolved.get("quality") or ("Adaptive HLS" if resolved["format"] == "hls" else "Unknown quality")
                 streams.append({
                     "name": f"Dailymotion {label}",
                     "title": f"{video.get('title', 'Dailymotion video')[:85]} · {quality}",
