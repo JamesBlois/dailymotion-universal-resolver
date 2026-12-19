@@ -218,3 +218,82 @@ async def extract_hls(video_id):
     """Backward-compatible helper returning the best available HLS URL."""
     streams = await extract_streams(video_id)
     return next((item["url"] for item in streams if item["format"] == "hls"), None)
+
+
+async def probe_stream(item):
+    """Check whether a resolved media URL actually serves playable bytes."""
+    url = item.get("url") or ""
+    headers = {
+        "User-Agent": UA,
+        "Referer": "https://www.dailymotion.com/",
+        "Origin": "https://www.dailymotion.com",
+        "Range": "bytes=0-1023",
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+    }
+    result = {"format": item.get("format"), "quality": item.get("quality")}
+    try:
+        async with httpx.AsyncClient(timeout=12, follow_redirects=True,
+                                     headers=headers) as client:
+            if item.get("format") == "mp4":
+                response = await client.get(url)
+                result.update({
+                    "status": response.status_code,
+                    "content_type": response.headers.get("content-type"),
+                    "content_range": response.headers.get("content-range"),
+                    "accept_ranges": response.headers.get("accept-ranges"),
+                    "bytes_received": len(response.content),
+                    "final_host": response.url.host,
+                    "playable_probe": response.status_code in (200, 206)
+                        and len(response.content) > 0
+                })
+                return result
+
+            playlist = await client.get(url, headers={k: v for k, v in headers.items() if k != "Range"})
+            result.update({
+                "playlist_status": playlist.status_code,
+                "playlist_type": playlist.headers.get("content-type"),
+                "playlist_bytes": len(playlist.content),
+                "final_host": playlist.url.host,
+            })
+            if playlist.status_code != 200:
+                result["playable_probe"] = False
+                return result
+
+            lines = [line.strip() for line in playlist.text.splitlines() if line.strip()]
+            media_url = None
+            if any(line.startswith("#EXT-X-STREAM-INF") for line in lines):
+                variants = []
+                bandwidth = 0
+                for line in lines:
+                    if line.startswith("#EXT-X-STREAM-INF"):
+                        match = re.search(r"BANDWIDTH=(\\d+)", line)
+                        bandwidth = int(match.group(1)) if match else 0
+                    elif not line.startswith("#"):
+                        variants.append((bandwidth, urljoin(str(playlist.url), line)))
+                if variants:
+                    variants.sort(key=lambda pair: pair[0])
+                    variant = await client.get(variants[0][1], headers={k: v for k, v in headers.items() if k != "Range"})
+                    result["variant_status"] = variant.status_code
+                    if variant.status_code == 200:
+                        lines = [line.strip() for line in variant.text.splitlines() if line.strip()]
+                        playlist = variant
+            for line in lines:
+                if not line.startswith("#"):
+                    media_url = urljoin(str(playlist.url), line)
+                    break
+            if not media_url:
+                result["playable_probe"] = False
+                result["reason"] = "No media segment found in playlist"
+                return result
+            segment = await client.get(media_url)
+            result.update({
+                "segment_status": segment.status_code,
+                "segment_type": segment.headers.get("content-type"),
+                "segment_bytes": len(segment.content),
+                "playable_probe": segment.status_code in (200, 206) and len(segment.content) > 0
+            })
+            return result
+    except Exception as exc:
+        result.update({"playable_probe": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"})
+        return result
