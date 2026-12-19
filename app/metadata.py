@@ -28,7 +28,10 @@ def _normalise_tmdb_id(value):
 async def resolve_external_id(external_id, media_type=None):
     """Resolve IMDb, TVDB, or direct TMDB IDs to a TMDB movie/series."""
     raw = str(external_id or "").strip()
-    direct = _normalise_tmdb_id(raw)
+    is_tvdb = raw.startswith("tvdb:")
+    if is_tvdb:
+        raw = raw.split(":", 1)[1]
+    direct = None if is_tvdb else _normalise_tmdb_id(raw)
     if direct:
         # The caller's Stremio type disambiguates numeric TMDB IDs.
         kind = "movie" if media_type == "movie" else "series"
