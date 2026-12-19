@@ -66,12 +66,29 @@ async def debug_series(external_id: str, season: int = 1, episode: int = 1):
         if not meta:
             return {"ok": False, "stage": "episode_metadata", "resolved": meta_ref}
         matches = await find_matches(meta, MAX_STREAMS)
+        diagnostics = []
+        # Probe the first two candidates so the debug page reveals whether
+        # Dailymotion actually serves playlist/segment bytes to the server.
+        for video in matches[:2]:
+            try:
+                media = await extract_streams(video["id"])
+                playback = [await probe_stream(item) for item in media]
+            except Exception as exc:
+                playback = [{"playable_probe": False,
+                             "error": f"{type(exc).__name__}: {str(exc)[:160]}"}]
+            diagnostics.append({
+                "id": video.get("id"), "title": video.get("title"),
+                "duration": video.get("duration"), "score": video.get("_score"),
+                "playback": playback
+            })
         return {
-            "ok": True, "stage": "dailymotion_search",
+            "ok": True, "stage": "dailymotion_search_and_playback_probe",
             "resolved": meta_ref, "episode": meta,
-            "matches": [{"id": v.get("id"), "title": v.get("title"),
-                         "duration": v.get("duration"), "score": v.get("_score")}
-                        for v in matches]
+            "matches": diagnostics + [
+                {"id": v.get("id"), "title": v.get("title"),
+                 "duration": v.get("duration"), "score": v.get("_score")}
+                for v in matches[2:]
+            ]
         }
     except Exception as exc:
         return {"ok": False, "stage": "exception", "error": f"{type(exc).__name__}: {exc}"}
