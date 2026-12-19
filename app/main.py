@@ -49,7 +49,7 @@ def parse_stream_id(media_type, raw_id):
     if media_type == "series" and len(parts) >= 3 and parts[-2].isdigit() and parts[-1].isdigit():
         base = ":".join(parts[:-2])
         season, episode = int(parts[-2]), int(parts[-1])
-    if base.startswith(("tmdb:", "tvdb:")):
+    if base.startswith("tmdb:"):
         base = base.split(":", 1)[1]
     return base, season, episode
 
