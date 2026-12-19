@@ -1,105 +1,171 @@
 import re
 import httpx
-from urllib.parse import quote
+from urllib.parse import urljoin
 from .config import SEARCH_LIMIT
 
 API = "https://api.dailymotion.com"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+      "AppleWebKit/537.36 Chrome/120.0 Safari/537.36")
+
 
 async def search_videos(query):
     params = {
         "search": query,
-        "limit": SEARCH_LIMIT,
+        "limit": max(1, min(SEARCH_LIMIT, 100)),
         "fields": "id,title,duration,thumbnail_url,url,owner.screenname,created_time"
     }
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-        r = await client.get(f"{API}/videos", params=params)
-        r.raise_for_status()
-        data = r.json()
-        return data.get("list", [])
+    async with httpx.AsyncClient(timeout=18, follow_redirects=True,
+                                 headers={"User-Agent": UA}) as client:
+        response = await client.get(f"{API}/videos", params=params)
+        response.raise_for_status()
+        payload = response.json()
+        return payload.get("list", []) if isinstance(payload, dict) else []
+
 
 def make_queries(meta):
-    title = meta.get("original_title") or meta.get("title") or ""
-    alt = meta.get("title") or title
-    year = meta.get("year") or ""
-    if meta["kind"] == "series":
-        s, e = int(meta["season"]), int(meta["episode"])
-        return list(dict.fromkeys([
-            f'{title} S{s:02d}E{e:02d}',
-            f'{title} {s}x{e:02d}',
-            f'{alt} season {s} episode {e}',
-            f'{title} episode {e}',
-        ]))
-    return list(dict.fromkeys([f"{title} {year}".strip(), title, alt]))
+    title = (meta.get("original_title") or meta.get("title") or "").strip()
+    alt = (meta.get("title") or title).strip()
+    year = str(meta.get("year") or "")
+    if meta.get("kind") == "series":
+        season, episode = int(meta["season"]), int(meta["episode"])
+        episode_title = (meta.get("episode_title") or "").strip()
+        queries = [
+            f"{title} S{season:02d}E{episode:02d}",
+            f"{title} {season}x{episode:02d}",
+            f"{alt} S{season:02d}E{episode:02d}",
+            f"{title} season {season} episode {episode}",
+            f"{title} episode {episode}",
+        ]
+        if episode_title:
+            queries.insert(0, f"{title} {episode_title}")
+        return list(dict.fromkeys(q for q in queries if q.strip()))
+    return list(dict.fromkeys(q for q in [
+        f"{title} {year}".strip(), title, alt,
+    ] if q))
+
+
+def _clean(value):
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
 
 def score_video(video, meta):
-    title = (video.get("title") or "").lower()
-    target = (meta.get("original_title") or meta.get("title") or "").lower()
+    video_title = _clean(video.get("title"))
+    target = _clean(meta.get("original_title") or meta.get("title"))
     score = 0
-    if target and target in title:
+    if target and target in video_title:
         score += 45
-    elif any(w in title for w in target.split() if len(w) > 2):
-        score += 15
-    if meta["kind"] == "series":
-        s, e = int(meta["season"]), int(meta["episode"])
-        patterns = [rf"s0?{s}[\s._-]*e0?{e}\b", rf"\b{s}x0?{e}\b",
-                    rf"season\s*{s}.*episode\s*{e}\b"]
-        if any(re.search(p, title) for p in patterns):
-            score += 55
-        elif re.search(rf"\bepisode\s*0?{e}\b", title):
-            score += 15
+    else:
+        words = [w for w in target.split() if len(w) > 2]
+        if words:
+            score += round(35 * sum(w in video_title for w in words) / len(words))
+
+    if meta.get("kind") == "series":
+        season, episode = int(meta["season"]), int(meta["episode"])
+        patterns = [
+            rf"\bs0?{season}\s*e0?{episode}\b",
+            rf"\b{season}\s*x\s*0?{episode}\b",
+            rf"\bseason\s*{season}\s*episode\s*0?{episode}\b",
+        ]
+        if any(re.search(p, video_title) for p in patterns):
+            score += 60
+        elif re.search(rf"\bepisode\s*0?{episode}\b", video_title):
+            score += 18
         else:
-            score -= 25
-        duration = video.get("duration") or 0
-        expected = meta.get("duration") or 0
-        if expected and duration >= expected * 45:
-            score += 20
-        elif expected and duration and duration < expected * 30:
-            score -= 40
+            score -= 30
+
+        episode_title = _clean(meta.get("episode_title"))
+        if episode_title and episode_title in video_title:
+            score += 25
+        duration = int(video.get("duration") or 0)
+        expected = int(meta.get("duration") or 0) * 60
+        if expected and duration:
+            if duration >= expected * 0.65:
+                score += 10
+            elif duration < 180:
+                score -= 15
     else:
         year = str(meta.get("year") or "")
-        if year and year in title:
+        if year and year in video_title:
             score += 15
-        duration = video.get("duration") or 0
+        duration = int(video.get("duration") or 0)
         if duration >= 3600:
             score += 15
         elif duration < 900:
             score -= 35
     return score
 
+
 async def find_matches(meta, max_results=5):
     seen, candidates = set(), []
     for query in make_queries(meta):
         try:
             videos = await search_videos(query)
-        except Exception:
+        except (httpx.HTTPError, ValueError):
             continue
-        for v in videos:
-            vid = v.get("id")
-            if not vid or vid in seen:
+        for video in videos:
+            video_id = video.get("id")
+            if not video_id or video_id in seen:
                 continue
-            seen.add(vid)
-            v["_score"] = score_video(v, meta)
-            candidates.append(v)
-    candidates.sort(key=lambda x: x["_score"], reverse=True)
-    return [v for v in candidates if v["_score"] >= 35][:max_results]
+            seen.add(video_id)
+            video["_score"] = score_video(video, meta)
+            candidates.append(video)
+    candidates.sort(key=lambda item: item["_score"], reverse=True)
+    # Episode-title matches are allowed even when uploaders omit SxxExx tags.
+    threshold = 30 if meta.get("kind") == "series" else 35
+    return [v for v in candidates if v["_score"] >= threshold][:max_results]
+
+
+def _find_hls_urls(value):
+    found = []
+    if isinstance(value, dict):
+        for child in value.values():
+            found.extend(_find_hls_urls(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_find_hls_urls(child))
+    elif isinstance(value, str) and ".m3u8" in value:
+        found.append(value)
+    return found
+
+
+def _choose_variant(master_text, master_url):
+    lines = [line.strip() for line in master_text.splitlines() if line.strip()]
+    variants = []
+    pending_bandwidth = 0
+    for line in lines:
+        if line.startswith("#EXT-X-STREAM-INF"):
+            match = re.search(r"BANDWIDTH=(\d+)", line)
+            pending_bandwidth = int(match.group(1)) if match else 0
+        elif not line.startswith("#") and ".m3u8" in line:
+            variants.append((pending_bandwidth, urljoin(master_url, line)))
+            pending_bandwidth = 0
+    if variants:
+        # Prefer a high-quality variant without selecting an excessive bitrate.
+        variants.sort(key=lambda item: item[0])
+        capped = [item for item in variants if item[0] <= 4_000_000]
+        return (capped or variants)[-1][1]
+    return master_url
+
 
 async def extract_hls(video_id):
-    """Resolve a public Dailymotion video to a playable HLS variant."""
-    headers = {"User-Agent": "Mozilla/5.0"}
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
-        await client.get("https://www.dailymotion.com/", headers=headers)
-        r = await client.get(f"https://www.dailymotion.com/player/metadata/video/{video_id}")
-        r.raise_for_status()
-        data = r.json()
-        qualities = data.get("qualities") or {}
-        auto = qualities.get("auto") or []
-        if auto and auto[0].get("url"):
-            master = auto[0]["url"]
-            mr = await client.get(master)
-            mr.raise_for_status()
-            text = mr.text
-            variants = re.findall(r'^(https?://[^\\r\\n]+)', text, re.M)
-            if variants:
-                return variants[-1]
-            return master
-    return None
+    """Resolve an accessible public Dailymotion video to an HLS playlist."""
+    headers = {"User-Agent": UA, "Referer": "https://www.dailymotion.com/"}
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True,
+                                 headers=headers) as client:
+        # Establish a session first; some public player responses expect it.
+        await client.get("https://www.dailymotion.com/")
+        response = await client.get(
+            f"https://www.dailymotion.com/player/metadata/video/{video_id}"
+        )
+        response.raise_for_status()
+        payload = response.json()
+        urls = _find_hls_urls(payload)
+        if not urls:
+            return None
+        # Prefer the player auto/master playlist when present.
+        master = urls[0]
+        playlist = await client.get(master)
+        playlist.raise_for_status()
+        if "#EXT-X-STREAM-INF" in playlist.text:
+            return _choose_variant(playlist.text, str(playlist.url))
+        return master
