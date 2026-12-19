@@ -145,22 +145,37 @@ async def _tvmaze_episode(show_id, season, episode):
 
 
 async def get_series_episode(tmdb_id, season, episode, tvmaze_id=None):
-    data = await tmdb_get(f"/tv/{tmdb_id}/season/{season}/episode/{episode}")
-    show = await tmdb_get(f"/tv/{tmdb_id}") or {}
+    """
+    Resolve episode search metadata using IMDb series identity first:
+    TVMaze is the IMDb-linked episode index when available; TMDB is fallback.
+    The incoming season/episode values are the IMDb/Stremio episode coordinates.
+    """
     tvmaze_ep = await _tvmaze_episode(tvmaze_id, season, episode) if tvmaze_id else None
+    data = await tmdb_get(f"/tv/{tmdb_id}/season/{season}/episode/{episode}") if tmdb_id else None
+    show = await tmdb_get(f"/tv/{tmdb_id}") if tmdb_id else {}
+    show = show or {}
+
     if not data and not tvmaze_ep:
         return None
+
+    # Prefer TVMaze's IMDb-linked show/episode naming to avoid relying solely
+    # on TMDB season ordering for older and documentary series.
+    tvmaze_name = (tvmaze_ep or {}).get("name") or ""
+    tmdb_name = (data or {}).get("name") or ""
     runtimes = show.get("episode_run_time") or []
-    tvmaze_title = (tvmaze_ep or {}).get("name", "")
     return {
-        "kind": "series", "tmdb_id": tmdb_id,
-        "title": show.get("name", ""),
-        "original_title": show.get("original_name") or show.get("name", ""),
-        "episode_title": (data or {}).get("name") or tvmaze_title,
-        "season": int(season), "episode": int(episode),
-        "overview": (data or {}).get("overview") or (tvmaze_ep or {}).get("summary") or "",
-        "year": ((data or {}).get("air_date") or (tvmaze_ep or {}).get("airdate") or "")[:4],
-        "duration": (data or {}).get("runtime") or (tvmaze_ep or {}).get("runtime") or (runtimes[0] if runtimes else None)
+        "kind": "series",
+        "tmdb_id": tmdb_id,
+        "title": (show.get("name") or (tvmaze_ep or {}).get("show", {}).get("name") or ""),
+        "original_title": (show.get("original_name") or show.get("name") or
+                           (tvmaze_ep or {}).get("show", {}).get("name") or ""),
+        "episode_title": tvmaze_name or tmdb_name,
+        "season": int(season),
+        "episode": int(episode),
+        "overview": ((tvmaze_ep or {}).get("summary") or (data or {}).get("overview") or ""),
+        "year": (((tvmaze_ep or {}).get("airdate") or (data or {}).get("air_date") or "")[:4]),
+        "duration": ((tvmaze_ep or {}).get("runtime") or (data or {}).get("runtime") or
+                     (runtimes[0] if runtimes else None))
     }
 
 
