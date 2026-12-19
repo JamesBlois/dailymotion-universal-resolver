@@ -115,17 +115,41 @@ async def find_matches(meta, max_results=5):
     return [v for v in candidates if v["_score"] >= threshold][:max_results]
 
 
-def _find_hls_urls(value):
+def _find_media_urls(value, quality="auto"):
+    """Collect progressive MP4 and HLS URLs from Dailymotion player metadata."""
     found = []
     if isinstance(value, dict):
-        for child in value.values():
-            found.extend(_find_hls_urls(child))
+        current_quality = str(value.get("quality") or value.get("name") or quality)
+        for key, child in value.items():
+            if key in ("url", "src") and isinstance(child, str):
+                lower = child.lower().split("?", 1)[0]
+                if ".m3u8" in lower or ".mp4" in lower:
+                    found.append({
+                        "url": child,
+                        "format": "hls" if ".m3u8" in lower else "mp4",
+                        "quality": current_quality,
+                        "type": str(value.get("type") or "")
+                    })
+            else:
+                found.extend(_find_media_urls(child, current_quality))
     elif isinstance(value, list):
         for child in value:
-            found.extend(_find_hls_urls(child))
-    elif isinstance(value, str) and ".m3u8" in value:
-        found.append(value)
+            found.extend(_find_media_urls(child, quality))
+    elif isinstance(value, str):
+        lower = value.lower().split("?", 1)[0]
+        if ".m3u8" in lower or ".mp4" in lower:
+            found.append({
+                "url": value,
+                "format": "hls" if ".m3u8" in lower else "mp4",
+                "quality": quality,
+                "type": ""
+            })
     return found
+
+
+def _quality_rank(item):
+    match = re.search(r"(\d{3,4})", str(item.get("quality") or ""))
+    return int(match.group(1)) if match else 0
 
 
 def _choose_variant(master_text, master_url):
@@ -140,32 +164,52 @@ def _choose_variant(master_text, master_url):
             variants.append((pending_bandwidth, urljoin(master_url, line)))
             pending_bandwidth = 0
     if variants:
-        # Prefer a high-quality variant without selecting an excessive bitrate.
         variants.sort(key=lambda item: item[0])
         capped = [item for item in variants if item[0] <= 4_000_000]
         return (capped or variants)[-1][1]
     return master_url
 
 
-async def extract_hls(video_id):
-    """Resolve an accessible public Dailymotion video to an HLS playlist."""
+async def extract_streams(video_id):
+    """Resolve public Dailymotion player metadata into MP4 and/or HLS streams."""
     headers = {"User-Agent": UA, "Referer": "https://www.dailymotion.com/"}
     async with httpx.AsyncClient(timeout=20, follow_redirects=True,
                                  headers=headers) as client:
-        # Establish a session first; some public player responses expect it.
         await client.get("https://www.dailymotion.com/")
         response = await client.get(
             f"https://www.dailymotion.com/player/metadata/video/{video_id}"
         )
         response.raise_for_status()
         payload = response.json()
-        urls = _find_hls_urls(payload)
-        if not urls:
-            return None
-        # Prefer the player auto/master playlist when present.
-        master = urls[0]
-        playlist = await client.get(master)
-        playlist.raise_for_status()
-        if "#EXT-X-STREAM-INF" in playlist.text:
-            return _choose_variant(playlist.text, str(playlist.url))
-        return master
+        media = _find_media_urls(payload)
+        results, seen = [], set()
+        # Prefer progressive MP4 URLs when available; retain HLS as a fallback.
+        media.sort(key=lambda item: (
+            0 if item["format"] == "mp4" else 1,
+            -_quality_rank(item)
+        ))
+        for item in media:
+            url = item["url"]
+            if url in seen:
+                continue
+            seen.add(url)
+            if item["format"] == "hls":
+                try:
+                    playlist = await client.get(url)
+                    playlist.raise_for_status()
+                    if "#EXT-X-STREAM-INF" in playlist.text:
+                        url = _choose_variant(playlist.text, str(playlist.url))
+                except httpx.HTTPError:
+                    continue
+            results.append({
+                "url": url,
+                "format": item["format"],
+                "quality": item["quality"]
+            })
+        return results
+
+
+async def extract_hls(video_id):
+    """Backward-compatible helper returning the best available HLS URL."""
+    streams = await extract_streams(video_id)
+    return next((item["url"] for item in streams if item["format"] == "hls"), None)
