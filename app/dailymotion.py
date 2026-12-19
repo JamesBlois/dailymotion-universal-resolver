@@ -267,7 +267,7 @@ async def probe_stream(item):
                 bandwidth = 0
                 for line in lines:
                     if line.startswith("#EXT-X-STREAM-INF"):
-                        match = re.search(r"BANDWIDTH=(\\d+)", line)
+                        match = re.search(r"BANDWIDTH=(\d+)", line)
                         bandwidth = int(match.group(1)) if match else 0
                     elif not line.startswith("#"):
                         variants.append((bandwidth, urljoin(str(playlist.url), line)))
